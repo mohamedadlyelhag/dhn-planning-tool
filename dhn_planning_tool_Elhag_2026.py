@@ -3190,7 +3190,7 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
             pass
 
     m = folium.Map(location=st.session_state.map_center, zoom_start=st.session_state.map_zoom)
-    Draw(export=True).add_to(m)
+    Draw(export=False).add_to(m)
 
     # Auto-activate the correct Draw toolbar button based on draw_mode
     _draw_mode_now = st.session_state.get("draw_mode", "Select Area")
