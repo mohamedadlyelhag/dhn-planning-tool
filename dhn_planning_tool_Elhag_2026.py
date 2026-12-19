@@ -2157,7 +2157,16 @@ def save_project() -> str:
 
     data['connected_buildings'] = st.session_state.get('connected_buildings', {})
 
-    return json.dumps(data)
+    return json.dumps(_json_safe(data), default=str)
+
+
+def _json_safe(o):
+    """Make dict keys JSON-compatible (e.g. tuple OSM building ids -> str)."""
+    if isinstance(o, dict):
+        return {(k if isinstance(k, (str, int, float, bool)) or k is None else str(k)): _json_safe(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_json_safe(v) for v in o]
+    return o
 
 
 def load_project(json_str: str):
