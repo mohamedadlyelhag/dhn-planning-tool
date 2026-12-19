@@ -1752,6 +1752,11 @@ class PipeNetwork:
             removed = self.prune_zero_flow_pipes(flow_eps_m3day=0.01, heat_eps_MWh=1e-3)
             if removed:
                 self.prune_isolated_junctions()
+                # Buildings that lost their connection pipe can be connected again
+                cb = st.session_state.get('connected_buildings', {})
+                for bid, nid in list(cb.items()):
+                    if nid not in self.graph or self.graph.degree(nid) == 0:
+                        cb.pop(bid, None)
 
         except Exception as e:
             st.error(f"Flow calculation error: {str(e)}")
@@ -2571,6 +2576,8 @@ if st.session_state.city_location:
     with _action_c1:
         st.markdown("**Step ①** — Connect buildings to main pipe(s)")
         st.caption("Safe to re-run after drawing more pipes or selecting more areas.")
+        if st.session_state.get('_pipe_warn'):
+            st.warning(st.session_state.pop('_pipe_warn'))
         if st.button("🔗 Connect New Buildings", type="primary", key="btn_autoconnect_main"):
             if st.session_state.get('b_gdf') is not None:
                 try:
@@ -3746,10 +3753,16 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                         Otherwise create a new disconnected junction."""
                         # 1. Try snapping to an existing node first
                         best_id = None
-                        best_d  = SNAP_THRESHOLD_DEG
+                        best_d  = SNAP_THRESHOLD_M
+                        _coslat = math.cos(math.radians(lat))
                         for nid, nd in pn.nodes.items():
-                            pos = nd.get('pos', (0, 0))
-                            d   = ((pos[0] - lat) ** 2 + (pos[1] - lon) ** 2) ** 0.5
+                            if nd.get('type') not in ('junction', 'source'):
+                                continue
+                            pos = nd.get('location') or nd.get('pos')
+                            if not pos:
+                                continue
+                            d = math.hypot((pos[0] - lat) * 111320.0,
+                                           (pos[1] - lon) * 111320.0 * _coslat)
                             if d < best_d:
                                 best_d  = d
                                 best_id = nid
@@ -3810,6 +3823,12 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                                     ins_idx = i
                                     break
 
+                            # Snap point at (or very near) an end of the pipe -> reuse that end node
+                            if s_param <= 1e-9:
+                                return best_pipe['start_node']
+                            if s_param >= pipe_line.length - 1e-9:
+                                return best_pipe['end_node']
+
                             if ins_idx is not None:
                                 new_coords = coords_p[:ins_idx+1] + [(cx, cy)] + coords_p[ins_idx+1:]
                                 seg1 = LineString(new_coords[:ins_idx+2])
@@ -3845,6 +3864,10 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                         st.stop()
                     st.session_state["_last_pipe_sig"] = _draw_sig
 
+                    _pn = st.session_state.pipe_network
+                    _had_pipes = len(_pn.pipes) > 0
+                    _attached = any(_pn.graph.degree(n) > 0 or _pn.nodes[n].get('type') == 'source'
+                                    for n in (start_node, end_node) if n in _pn.graph)
                     pipe_id = st.session_state.pipe_network.add_polyline_pipe(
                         start_node=start_node,
                         end_node=end_node,
@@ -3852,6 +3875,10 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                         material=SYSTEM_PARAMS['default_material'],
                         pipe_type='main'
                     )
+                    if _had_pipes and not _attached:
+                        st.session_state['_pipe_warn'] = (
+                            "The last pipe is not connected to the network. Start or end it "
+                            "on an existing pipe (or near the energy hub), otherwise it carries no flow.")
 
                     st.success("✅ Pipe segment added! Draw another segment or switch mode when done.")
                     # Increment map_rev so the map widget gets a fresh key (clears all_drawings),
