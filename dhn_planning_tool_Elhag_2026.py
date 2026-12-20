@@ -3747,93 +3747,82 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                     SNAP_THRESHOLD_M   = 25.0    # metres — for mid-pipe snap
 
                     def _snap_or_create(pn, lat, lon):
-                        """Return an existing node ID if within snap threshold.
-                        If no node is close but the point lands on the middle of an
-                        existing main pipe, split that pipe and return the new junction.
-                        Otherwise create a new disconnected junction."""
-                        # 1. Try snapping to an existing node first
-                        best_id = None
-                        best_d  = SNAP_THRESHOLD_M
+                        """Connect a drawn pipe end to the network and return (node_id, (lat, lon)).
+                        Order: 1) energy hub within SNAP_THRESHOLD_M; 2) nearest main pipe within
+                        SNAP_THRESHOLD_M: reuse its end node if the projected point is within
+                        END_TOL_M of a pipe end, otherwise split the pipe at the projected point;
+                        3) otherwise a new, unconnected junction at the clicked point."""
+                        END_TOL_M = 3.0
                         _coslat = math.cos(math.radians(lat))
+
+                        def _dist_m(a_lat, a_lon, b_lat, b_lon):
+                            return math.hypot((a_lat - b_lat) * 111320.0,
+                                              (a_lon - b_lon) * 111320.0 * _coslat)
+
+                        # 1. Energy hub (source node) close to the clicked point
+                        best_src, best_d = None, SNAP_THRESHOLD_M
                         for nid, nd in pn.nodes.items():
-                            if nd.get('type') not in ('junction', 'source'):
+                            if nd.get('type') != 'source':
                                 continue
-                            pos = nd.get('location') or nd.get('pos')
+                            pos = nd.get('location')
                             if not pos:
                                 continue
-                            d = math.hypot((pos[0] - lat) * 111320.0,
-                                           (pos[1] - lon) * 111320.0 * _coslat)
+                            d = _dist_m(pos[0], pos[1], lat, lon)
                             if d < best_d:
-                                best_d  = d
-                                best_id = nid
-                        if best_id is not None:
-                            return best_id
+                                best_src, best_d = nid, d
+                        if best_src is not None:
+                            loc = pn.nodes[best_src]['location']
+                            return best_src, (loc[0], loc[1])
 
-                        # 2. Check if point lies on (or near) the middle of any main pipe
+                        # 2. Nearest main pipe within the snap distance
                         pt_geo = Point(lon, lat)
-                        proj_epsg = None
-                        try:
-                            mc = st.session_state.get("metric_crs")
-                            if mc is not None:
-                                proj_epsg = int(mc.to_epsg() or 3857)
-                        except Exception:
-                            pass
-
-                        best_pipe  = None
-                        best_dist  = SNAP_THRESHOLD_M
-                        best_conn  = None
+                        best_pipe, best_dist, best_conn = None, SNAP_THRESHOLD_M, None
                         for p in list(pn.pipes):
                             if p.get('type') != 'main':
                                 continue
                             pipe_line = shape(p['geometry'])
                             try:
-                                if proj_epsg is not None:
-                                    pl_m = gpd.GeoSeries([pipe_line], crs="EPSG:4326").to_crs(epsg=proj_epsg).iloc[0]
-                                    pt_m = gpd.GeoSeries([pt_geo],   crs="EPSG:4326").to_crs(epsg=proj_epsg).iloc[0]
-                                    d_m  = float(pl_m.distance(pt_m))
-                                    if d_m < best_dist:
-                                        best_dist = d_m
-                                        best_pipe = p
-                                        # projected snap point → back to 4326
-                                        snap_m = pl_m.interpolate(pl_m.project(pt_m))
-                                        best_conn = gpd.GeoSeries([snap_m], crs=f"EPSG:{proj_epsg}").to_crs(epsg=4326).iloc[0]
-                                else:
-                                    d_deg = float(pipe_line.distance(pt_geo))
-                                    if d_deg < best_dist / 111320.0:
-                                        best_dist = d_deg * 111320.0
-                                        best_pipe = p
-                                        best_conn = pipe_line.interpolate(pipe_line.project(pt_geo))
+                                cpt = pipe_line.interpolate(pipe_line.project(pt_geo))
+                                d_m = _dist_m(cpt.y, cpt.x, lat, lon)
                             except Exception:
                                 continue
+                            if d_m < best_dist:
+                                best_pipe, best_dist, best_conn = p, d_m, cpt
 
-                        if best_pipe is not None and best_conn is not None:
-                            # Split the existing main pipe at the snap point
+                        if best_pipe is not None:
                             pipe_line = shape(best_pipe['geometry'])
                             coords_p  = list(pipe_line.coords)
                             cx, cy    = best_conn.x, best_conn.y
-
-                            # Find insert position
+                            # Projected point at (or within END_TOL_M of) a pipe end -> reuse that node
+                            for end_key, (ex, ey) in (('start_node', coords_p[0]), ('end_node', coords_p[-1])):
+                                if _dist_m(cy, cx, ey, ex) <= END_TOL_M:
+                                    nid = best_pipe[end_key]
+                                    loc = pn.nodes.get(nid, {}).get('location') or (ey, ex)
+                                    return nid, (loc[0], loc[1])
+                            # Otherwise split the pipe at the projected point
+                            s_param = pipe_line.project(Point(cx, cy))
                             cum = [0.0]
                             for i in range(len(coords_p) - 1):
                                 cum.append(cum[-1] + LineString([coords_p[i], coords_p[i+1]]).length)
-                            s_param  = pipe_line.project(Point(cx, cy))
-                            ins_idx  = None
+                            ins_idx = None
                             for i in range(len(cum) - 1):
-                                if cum[i] - 1e-9 <= s_param <= cum[i+1] + 1e-9:
+                                if cum[i] - 1e-12 <= s_param <= cum[i+1] + 1e-12:
                                     ins_idx = i
                                     break
-
-                            # Snap point at (or very near) an end of the pipe -> reuse that end node
-                            if s_param <= 1e-9:
-                                return best_pipe['start_node']
-                            if s_param >= pipe_line.length - 1e-9:
-                                return best_pipe['end_node']
-
                             if ins_idx is not None:
-                                new_coords = coords_p[:ins_idx+1] + [(cx, cy)] + coords_p[ins_idx+1:]
-                                seg1 = LineString(new_coords[:ins_idx+2])
-                                seg2 = LineString(new_coords[ins_idx+1:])
-                                if seg1.length > 1e-9 and seg2.length > 1e-9:
+                                # do not duplicate an existing vertex
+                                if math.hypot(coords_p[ins_idx+1][0] - cx, coords_p[ins_idx+1][1] - cy) < 1e-12:
+                                    new_coords = list(coords_p)
+                                    k = ins_idx + 1
+                                elif math.hypot(coords_p[ins_idx][0] - cx, coords_p[ins_idx][1] - cy) < 1e-12:
+                                    new_coords = list(coords_p)
+                                    k = ins_idx
+                                else:
+                                    new_coords = coords_p[:ins_idx+1] + [(cx, cy)] + coords_p[ins_idx+1:]
+                                    k = ins_idx + 1
+                                seg1 = LineString(new_coords[:k+1])
+                                seg2 = LineString(new_coords[k:])
+                                if seg1.length > 0 and seg2.length > 0:
                                     junc_id = pn.add_node('junction', (cy, cx))
                                     pn.add_pipe_segment(best_pipe['start_node'], junc_id,
                                                         mapping(seg1), best_pipe.get('material'), 'main')
@@ -3846,17 +3835,23 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                                     except ValueError:
                                         if 'id' in best_pipe:
                                             pn.pipes[:] = [pp for pp in pn.pipes if pp.get('id') != best_pipe['id']]
-                                    return junc_id
+                                    return junc_id, (cy, cx)
 
-                        # 3. Fallback: create a new isolated junction
-                        return pn.add_node('junction', (lat, lon))
+                        # 3. Fallback: new unconnected junction at the clicked point
+                        return pn.add_node('junction', (lat, lon)), (lat, lon)
 
-                    start_node = _snap_or_create(
+                    start_node, _s_loc = _snap_or_create(
                         st.session_state.pipe_network, coords[0][1], coords[0][0]
                     )
-                    end_node = _snap_or_create(
+                    end_node, _e_loc = _snap_or_create(
                         st.session_state.pipe_network, coords[-1][1], coords[-1][0]
                     )
+                    # Move the drawn line ends onto the snapped nodes so that geometry, length
+                    # and topology agree (the line visibly starts/ends on the network).
+                    _c = list(line_geom.coords)
+                    _c[0]  = (_s_loc[1], _s_loc[0])
+                    _c[-1] = (_e_loc[1], _e_loc[0])
+                    line_geom = LineString(_c)
 
                     # Dedup guard: skip if this exact drawing was already processed
                     _draw_sig = str(drawing["geometry"]["coordinates"])
