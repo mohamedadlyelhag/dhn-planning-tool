@@ -1617,7 +1617,7 @@ class PipeNetwork:
             _DF_A = 0.449677646267461
             _DF_B = 0.551234688
             _DF_C = 53.84382392
-            _DF_D = 1.762743268
+            _DF_D = 1.76743268
 
             def winter_diversity_factor(n: int) -> float:
                 """Return simultaneity factor for n downstream buildings (Winter et al. 2001)."""
@@ -2157,16 +2157,7 @@ def save_project() -> str:
 
     data['connected_buildings'] = st.session_state.get('connected_buildings', {})
 
-    return json.dumps(_json_safe(data), default=str)
-
-
-def _json_safe(o):
-    """Make dict keys JSON-compatible (e.g. tuple OSM building ids -> str)."""
-    if isinstance(o, dict):
-        return {(k if isinstance(k, (str, int, float, bool)) or k is None else str(k)): _json_safe(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [_json_safe(v) for v in o]
-    return o
+    return json.dumps(data)
 
 
 def load_project(json_str: str):
@@ -2490,19 +2481,10 @@ city = st.text_input("Enter City (e.g., 'Paris, France', 'New York, USA')", "Ing
 if city and city != st.session_state.get("_last_geocoded_city"):
     try:
         with st.spinner(f"Locating {city}..."):
-            try:
-                loc = ox.geocode_to_gdf(city)
-                c = loc.to_crs(epsg=4326).geometry.centroid.iloc[0]
-                lat, lon = c.y, c.x
-            except Exception:
-                import requests
-                r = requests.get("https://photon.komoot.io/api/",
-                                 params={"q": city, "limit": 1},
-                                 headers={"User-Agent": OVERPASS_USER_AGENT}, timeout=20)
-                r.raise_for_status()
-                lon, lat = r.json()["features"][0]["geometry"]["coordinates"]
-            st.session_state.city_location = [lat, lon]
-            st.session_state.map_center = [lat, lon]
+            loc = ox.geocode_to_gdf(city)
+            centroid = loc.to_crs(epsg=4326).geometry.centroid.iloc[0]
+            st.session_state.city_location = [centroid.y, centroid.x]
+            st.session_state.map_center = [centroid.y, centroid.x]
             st.session_state.map_zoom = 14
             st.session_state._last_geocoded_city = city
             st.session_state._map_locked_to_project = False  # allow re-center when buildings load
@@ -3939,7 +3921,7 @@ section[data-testid="stSidebar"] button[kind="secondary"] {
                     peak_to_avg = float(DEMAND_PROFILES.get('Residential', {}).get('peak_to_average', 3.7))
 
                     # Winter (2001) diversity factor formula
-                    _A, _B, _C, _D = 0.449677646267461, 0.551234688, 53.84382392, 1.762743268
+                    _A, _B, _C, _D = 0.449677646267461, 0.551234688, 53.84382392, 1.76743268
                     n_c = min(n_conn, 200)
                     div_factor = 1.0 if n_conn <= 1 else _A + _B / (1.0 + (n_c / _C) ** _D)
                     design_peak_kW = avg_kW * peak_to_avg * div_factor
